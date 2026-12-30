@@ -45,6 +45,24 @@ def parse_key(data, what):
     return data
 
 
+def parse_keys(data, what):
+    """The keys in a file: one key (16 raw bytes or 32 hex digits), or a Cemu keys.txt with
+    one key per line and '#' comments. Which one fits the image is found by trying them."""
+    if len(data) == 16:
+        return [data]
+    keys = []
+    for line in data.decode("utf-8-sig", "replace").splitlines():
+        text = "".join(line.split("#", 1)[0].split())
+        if len(text) == 32:
+            try:
+                key = bytes.fromhex(text)
+            except ValueError:
+                continue
+            if key not in keys:
+                keys.append(key)
+    return keys or [parse_key(data, what)]
+
+
 def common_key(image):
     """The Wii U common key, supplied by the user (it is not part of this repository)."""
     env = os.environ.get("WIIU_COMMON_KEY")
@@ -177,15 +195,19 @@ def open_disc(path, disc_key_path=None, common_key_path=None):
     key_path = disc_key_path or os.path.splitext(path)[0] + ".key"
     if not os.path.isfile(key_path):
         sys.exit("disc key not found: expected %s (16 raw bytes or 32 hex digits)" % key_path)
-    key = parse_key(open(key_path, "rb").read(), key_path)
+    with open(key_path, "rb") as f:
+        keys = parse_keys(f.read(), key_path)
     wud = Wud(path)
     if struct.unpack(">I", wud.read(SECTOR * 2, 4))[0] != 0xCC549EB9:
         raise ValueError("not a Wii U disc image")
-    pt = aes_dec(key, bytes(16), wud.read(SECTOR * 3, SECTOR))
-    magic, bsize, = struct.unpack_from(">II", pt, 0)
-    if magic != 0xCCA6E67B:
-        raise ValueError("partition table decryption failed: %s does not match this image (it must be "
-                         "this disc's key, 16 raw bytes or one line of 32 hex digits)" % key_path)
+    encrypted_table = wud.read(SECTOR * 3, SECTOR)
+    for key in keys:
+        pt = aes_dec(key, bytes(16), encrypted_table)
+        if struct.unpack_from(">I", pt, 0)[0] == 0xCCA6E67B:
+            break
+    else:
+        raise ValueError("partition table decryption failed: no key in %s fits this image (it needs "
+                         "this disc's key: a .key file or a Cemu keys.txt that has it)" % key_path)
     nparts, = struct.unpack_from(">I", pt, 0x1C)
     parts = []
     for i in range(nparts):
@@ -216,10 +238,18 @@ def open_disc(path, disc_key_path=None, common_key_path=None):
     tik = bytes(buf.b)
     enc_title_key = tik[0x1BF:0x1CF]
     title_id = tik[0x1DC:0x1E4]
-    user_common_key = parse_key(open(common_key_path, "rb").read(), common_key_path) if common_key_path else common_key(path)
-    title_key = aes_dec(user_common_key, title_id + bytes(8), enc_title_key)
-    gm = part_fst(parts[gm_idx][1], title_key)
-    return parts, gm, title_id.hex()
+    if common_key_path:
+        with open(common_key_path, "rb") as f:
+            common_keys = parse_keys(f.read(), common_key_path)
+    else:
+        common_keys = [common_key(path)]
+    for user_common_key in common_keys:
+        title_key = aes_dec(user_common_key, title_id + bytes(8), enc_title_key)
+        try:
+            return parts, part_fst(parts[gm_idx][1], title_key), title_id.hex()
+        except ValueError:  # wrong key: the file table does not decrypt
+            continue
+    raise ValueError("no Wii U common key found in %s" % (common_key_path or "common.key"))
 
 
 def main():

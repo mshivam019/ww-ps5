@@ -80,6 +80,7 @@ def main():
     inputs.add_argument('--image', type=Path, help='USA version 0 WUX image')
     p.add_argument('--disc-key', type=Path)
     p.add_argument('--common-key', type=Path)
+    p.add_argument('--keys', type=Path, help='Cemu keys.txt with the disc key and the Wii U common key')
     p.add_argument('--output', type=Path, default=ROOT.parent/'Wind-Waker-HD-PS5-install/PPSA99641')
     p.add_argument('--game-package', action='store_true', help='Prepare game/ for the matching separately installed catalog app')
     p.add_argument('--jobs', type=int, default=4)
@@ -104,9 +105,14 @@ def main():
     game = a.game.resolve() if a.game else ROOT.parent/'Wind-Waker-HD-PS5-extracted'
     if a.image:
         if a.image.suffix.lower() != '.wux': p.error('Use a WUX or an extracted code/content/meta folder')
-        a.disc_key = a.disc_key or a.image.with_suffix('.key')
-        a.common_key = a.common_key or a.image.parent/'common.key'
-        for field, label in [('disc_key','Disc key file'),('common_key','Wii U common key file')]:
+        keys = a.keys or a.image.parent/'keys.txt'
+        if a.keys and not a.keys.is_file(): p.error(f'File not found: {a.keys}')
+        def key_file(given, separate):
+            if given: return given
+            return keys if keys.is_file() and (a.keys or not separate.is_file()) else separate
+        a.disc_key = key_file(a.disc_key, a.image.with_suffix('.key'))
+        a.common_key = key_file(a.common_key, a.image.parent/'common.key')
+        for field, label in [('disc_key','Disc key file or Cemu keys.txt'),('common_key','Wii U common key file or Cemu keys.txt')]:
             if not getattr(a,field).is_file() and sys.stdin.isatty():
                 setattr(a,field,Path(input(label+' path: ').strip().strip('"').strip("'")))
         # The extractor refuses existing output. Reuse only if this exact input was recorded.

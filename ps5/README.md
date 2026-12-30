@@ -20,8 +20,10 @@ WSL, SDK installation or manual compiler setup is needed.
 2. Enter your WUX file or extracted game folder path and press Enter.
 3. Wait for “Ready”. Your game package is in `Wind-Waker-HD-PS5-install/PPSA99641` beside the setup folder.
 
-For WUX, setup looks for a same-named `.key` and `common.key` beside the image.
-If missing, it asks for their paths. Keys stay on your computer.
+For WUX, put Cemu's `keys.txt` beside the image, or a same-named `.key` and
+`common.key`. `keys.txt` must contain this disc's key and the Wii U common key;
+setup finds the right ones. If files are missing, it asks for their paths. Keys
+stay on your computer.
 
 The PS5 app is already built. Setup
 automatically downloads a verified portable compiler, compiles only the code
@@ -48,6 +50,8 @@ For a WUX, replace `--game` with the image and key-file arguments:
 ```sh
 sh setup.sh --image "/path/to/game.wux" --disc-key "/path/to/game.key" --common-key "/path/to/common.key" --output "/path/to/install/PPSA99641"
 ```
+
+With a Cemu `keys.txt` elsewhere, use `--keys "/path/to/keys.txt"` instead of the two key arguments.
 
 The same arguments work with `setup.ps1`. Keys stay in local files. The scripts
 extract the game, use our prebuilt libraries, compile the game code, add the PlayStation prompts

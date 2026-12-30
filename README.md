@@ -8,7 +8,7 @@ store updates; older packaged instructions may describe the developer's M.2 setu
 
 A native PS5 port of [ZeldaWWHDRecomp v0.2.3](https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp), using the PS5 Vulkan runtime. Companion project to [Ocarina of Time](https://github.com/mshivam019/oot64-ps5), [Majora’s Mask](https://github.com/mshivam019/tmm64-ps5) and [Dusklight](https://github.com/mshivam019/dusklight-ps5) for PS5.
 
-[Download v0.1.2](https://github.com/mshivam019/ww-ps5/releases/tag/ps5-v0.1.2) · [Installation and mods](ps5/README.md) · [Build from source](ps5/README.md#windows-macos-and-linux)
+[Download v0.1.3](https://github.com/mshivam019/ww-ps5/releases/tag/ps5-v0.1.3) · [Installation and mods](ps5/README.md) · [Build from source](ps5/README.md#windows-macos-and-linux)
 
 **Stable release.** Tested on PS5 firmware 9.00 with kstuff and ShadowMount.
 

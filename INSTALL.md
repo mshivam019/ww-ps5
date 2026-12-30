@@ -6,7 +6,7 @@ space at your chosen installation location. Keep your existing jailbreak/loader.
 
 ## Game files for PPSA99641
 
-This port is the **Wii U HD** game, not the GameCube original. Use the matching [computer setup bundle](https://github.com/mshivam019/ww-ps5/releases/tag/ps5-v0.1.2) to prepare your own USA Wii U version 0 dump. Run Setup-Windows.cmd, Setup-macOS.command or sh setup.sh; select your dump. Keep the resulting **game/** folder containing game.wwhd, code/, content/ and meta/. A raw ISO or only cking.rpx is insufficient. The separate preparation step remains required; this file helper does not compile modules. See [the setup guide](ps5/CATALOG-SETUP.md).
+This port is the **Wii U HD** game, not the GameCube original. Use the matching [computer setup bundle](https://github.com/mshivam019/ww-ps5/releases/tag/ps5-v0.1.3) to prepare your own USA Wii U version 0 dump. Run Setup-Windows.cmd, Setup-macOS.command or sh setup.sh; select your dump. Keep the resulting **game/** folder containing game.wwhd, code/, content/ and meta/. A raw ISO or only cking.rpx is insufficient. The separate preparation step remains required; this file helper does not compile modules. See [the setup guide](ps5/CATALOG-SETUP.md).
 
 Put them **inside the installed PPSA99641 folder**, at:
 
@@ -32,7 +32,7 @@ not every loader can run titles directly from every USB format or path.
 
 ## Already installed from ProsperoStore?
 
-**Easier optional setup:** download [PS5-Install-Helper-v1.2.0.zip](https://github.com/mshivam019/ww-ps5/releases/download/ps5-v0.1.2/PS5-Install-Helper-v1.2.0.zip), then:
+**Easier optional setup:** download [PS5-Install-Helper-v1.2.0.zip](https://github.com/mshivam019/ww-ps5/releases/download/ps5-v0.1.3/PS5-Install-Helper-v1.2.0.zip), then:
 
 1. Open **Store-Setup-Windows.cmd** on Windows, or run `sh store-setup.sh` on Linux/macOS.
 2. Choose the game file/prepared folder described above, then an output location on your computer or USB drive.
@@ -77,7 +77,7 @@ prepared USB folder does not install itself just by plugging the drive in.
 
 ## Optional common file helper
 
-[Download PS5-Install-Helper-v1.2.0.zip](https://github.com/mshivam019/ww-ps5/releases/download/ps5-v0.1.2/PS5-Install-Helper-v1.2.0.zip).
+[Download PS5-Install-Helper-v1.2.0.zip](https://github.com/mshivam019/ww-ps5/releases/download/ps5-v0.1.3/PS5-Install-Helper-v1.2.0.zip).
 It runs on a computer with **Python 3.9+**, uses only the standard library, and
 needs no PS5 SDK, PS5 Upload or extra Python packages. The game-specific converter
 requirements above still apply. Manual copying does not require this helper.
