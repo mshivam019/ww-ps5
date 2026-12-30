@@ -163,7 +163,7 @@ static float target_scale(const Surface* s) {
 
 // ---------------------------------------------------------------- render targets
 // CB_COLORn_BASE holds the full guest address; CB_COLORn_TILE/FRAG hold width/height (our convention).
-constexpr uint32_t kDim2D = 1, kDim2DArray = 5;
+constexpr uint32_t kDim2D = 1, kDim3D = 2, kDim2DArray = 5;
 
 Surface* color_target(const uint32_t* regs, int i, uint32_t* slice) {
     uint32_t base = regs[mmCB_COLOR0_BASE + i];
@@ -171,9 +171,11 @@ Surface* color_target(const uint32_t* regs, int i, uint32_t* slice) {
     uint32_t size = regs[mmCB_COLOR0_SIZE + i], info = regs[mmCB_COLOR0_INFO + i];
     uint32_t pitch = ((size & 0x3FF) + 1) * 8;
     uint32_t height = (((size >> 10) & 0xFFFFF) + 1) * 64 / pitch;
-    // our convention (GX2SetColorBuffer): TILE = width | array slices << 16, FRAG = height
-    uint32_t w = regs[mmCB_COLOR0_TILE + i] & 0xFFFF, h = regs[mmCB_COLOR0_FRAG + i];
-    uint32_t slices = std::max<uint32_t>(regs[mmCB_COLOR0_TILE + i] >> 16, 1);
+    // our convention (GX2SetColorBuffer, gx2.h kColorTarget3D): TILE = width | slices << 16 | volume flag, FRAG = height
+    uint32_t tile = regs[mmCB_COLOR0_TILE + i];
+    uint32_t w = tile & 0xFFFF, h = regs[mmCB_COLOR0_FRAG + i];
+    uint32_t slices = gx2::color_target_slices(tile);
+    bool volume = (tile & gx2::kColorTarget3D) != 0;
     if (slice) *slice = slices > 1 ? std::min<uint32_t>(regs[mmCB_COLOR0_VIEW + i] & 0x7FF, slices - 1) : 0;
     static const uint32_t numberBits[8] = {0, 0x200, 0, 0, 0x100, 0x300, 0x400, 0x800};
     SurfaceDesc d;
@@ -184,7 +186,15 @@ Surface* color_target(const uint32_t* regs, int i, uint32_t* slice) {
     d.format = ((info >> 2) & 0x3F) | numberBits[(info >> 12) & 7];
     d.tileMode = (info >> 8) & 0xF;
     d.slices = slices;
-    d.dim = slices > 1 ? kDim2DArray : kDim2D;
+    if (volume && !R.imageView2DOn3DImage) {
+        // the device cannot render into a volume slice (portability subset without imageView2DOn3DImage):
+        // render into an array of the same size; sampling it as a volume then reads the guest memory
+        static bool logged = false;
+        if (!logged) LOG("[gfx] Vulkan: this device cannot render into 3D texture slices; volume render targets stay empty");
+        logged = true;
+        volume = false;
+    }
+    d.dim = volume ? kDim3D : slices > 1 ? kDim2DArray : kDim2D;
     return find_or_create_surface(d, true);
 }
 
@@ -213,9 +223,11 @@ Surface* depth_target(const uint32_t* regs, uint32_t* slice) {
 Surface* surface_from_color_buffer(uint32_t addr, uint32_t* firstSlice, uint32_t* numSlices) {
     auto* cb = (GX2::GX2ColorBuffer*)mem::ptr(addr);
     SurfaceDesc d;
-    uint32_t slices = cb->surface.dim.value() == Latte::E_DIM::DIM_2D_ARRAY ? std::max<uint32_t>(cb->surface.depth, 1) : 1;
+    bool volume = cb->surface.dim.value() == Latte::E_DIM::DIM_3D;
+    uint32_t slices = cb->surface.dim.value() == Latte::E_DIM::DIM_2D_ARRAY ? std::max<uint32_t>(cb->surface.depth, 1)
+                      : volume ? std::max<uint32_t>(cb->surface.depth >> cb->viewMip, 1) : 1;
     d.slices = slices;
-    d.dim = slices > 1 ? kDim2DArray : kDim2D;
+    d.dim = volume ? kDim3D : slices > 1 ? kDim2DArray : kDim2D;
     if (firstSlice) *firstSlice = std::min<uint32_t>(cb->viewFirstSlice, slices - 1);
     if (numSlices) *numSlices = std::clamp<uint32_t>(cb->viewNumSlices, 1, slices - std::min<uint32_t>(cb->viewFirstSlice, slices - 1));
     d.addr = gx2::color_buffer_address(cb);
@@ -484,9 +496,12 @@ void create_surface_image(Surface* s, bool forRendering, VkExtent3D explicitExte
     if(!s->fmt.compressed&&(features&attachment))usage|=s->fmt.depth?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.flags=(cube?VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT:0)|VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    // volumes are render targets too (the game renders its colour-grading volumes slice by slice): their
+    // slices get 2D attachment views (layer_view)
+    if(threeD&&R.imageView2DOn3DImage&&(usage&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))imageInfo.flags|=VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
     imageInfo.imageType=s->imageType; imageInfo.format=s->fmt.pixel; imageInfo.extent=s->extent;
     imageInfo.mipLevels=s->mips;imageInfo.arrayLayers=s->arrayLayers;imageInfo.samples=VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.tiling=VK_IMAGE_TILING_OPTIMAL;imageInfo.usage=usage;s->usage=usage;imageInfo.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.tiling=VK_IMAGE_TILING_OPTIMAL;imageInfo.usage=usage;s->usage=usage;s->createFlags=imageInfo.flags;imageInfo.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     imageInfo.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
     try {
         check_vk(vkCreateImage(R.device,&imageInfo,nullptr,&s->image),"create image");
@@ -517,9 +532,12 @@ void destroy_surface_image(Surface* s) {
     s->layerViews.clear();
 }
 VkImageView layer_view(Surface* s,uint32_t layer) {
-    if(!s||!s->image||layer>=s->arrayLayers)throw std::runtime_error("Vulkan attachment layer is out of range");
-    if(s->imageType==VK_IMAGE_TYPE_3D)throw std::runtime_error("Rendering a GX2 volume slice is unsupported");
-    if(s->layerViews.size()<s->arrayLayers)s->layerViews.resize(s->arrayLayers,VK_NULL_HANDLE);
+    // a volume's slices are its depth (2D views of a 2D-array-compatible 3D image, one mip)
+    bool volume=s&&s->imageType==VK_IMAGE_TYPE_3D;
+    uint32_t layers=!s?0:volume?s->extent.depth:s->arrayLayers;
+    if(!s||!s->image||layer>=layers)throw std::runtime_error("Vulkan attachment layer is out of range");
+    if(volume&&!(s->createFlags&VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT))throw std::runtime_error("Rendering into this GX2 volume slice is unsupported");
+    if(s->layerViews.size()<layers)s->layerViews.resize(layers,VK_NULL_HANDLE);
     if(!s->layerViews[layer]) {
         VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};info.image=s->image;
         info.viewType=s->imageType==VK_IMAGE_TYPE_1D?VK_IMAGE_VIEW_TYPE_1D:VK_IMAGE_VIEW_TYPE_2D;info.format=s->fmt.pixel;
@@ -592,8 +610,12 @@ static Surface* rescale(Surface* s) {
     float wanted=target_scale(s),ax,ay;
     target_aspect(s,ax,ay);
     auto attachment=s->fmt.depth?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if(s->imageType!=VK_IMAGE_TYPE_2D||s->viewType==VK_IMAGE_VIEW_TYPE_CUBE||s->viewType==VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) {
+        // 1D, volume and cube images keep the guest size (create_surface_image): nothing to rescale
+        if(s->usage&attachment)return s;
+        throw std::runtime_error("Vulkan GX2 surface cannot be a render target");
+    }
     if(s->scale==wanted&&s->ax==ax&&s->ay==ay&&(s->usage&attachment))return s;
-    if(s->imageType!=VK_IMAGE_TYPE_2D)throw std::runtime_error("Vulkan internal-resolution scaling requires a 2D render target");
     Surface replacement;
     replacement.width=s->width;replacement.height=s->height;replacement.slices=s->slices;replacement.mips=s->mips;
     replacement.dim=s->dim;replacement.format=s->format;replacement.isDepth=s->isDepth;replacement.fmt=s->fmt;
@@ -602,33 +624,85 @@ static Surface* rescale(Surface* s) {
     catch(...) { destroy_surface_image(&replacement);throw; }
     destroy_surface_image(s);
     s->image=replacement.image;s->memory=replacement.memory;s->view=replacement.view;
-    s->extent=replacement.extent;s->layout=replacement.layout;s->usage=replacement.usage;s->scale=replacement.scale;s->ax=replacement.ax;s->ay=replacement.ay;s->sx=replacement.sx;s->sy=replacement.sy;
+    s->extent=replacement.extent;s->layout=replacement.layout;s->usage=replacement.usage;s->createFlags=replacement.createFlags;s->scale=replacement.scale;s->ax=replacement.ax;s->ay=replacement.ay;s->sx=replacement.sx;s->sy=replacement.sy;
     forget_texture_views();return s;
+}
+// One guest surface can be rendered and sampled through views of different formats with the same
+// texel bits, e.g. RGBA8 and RGBA8 sRGB: the Picto Box draws its picture through the sRGB view and
+// then through the plain one (issue #53). Each format gets its own image here, so before one is
+// used, take over the texels of a more recent compatible one (a raw copy, as the memory is shared).
+static Surface* adopt_newer_alias(Surface* s) {
+    if(!s||!s->formatViews||!s->image)return s;  // the common case: one view per address, nothing to do
+    Surface* newest=nullptr;
+    auto range=R.surfaces.equal_range(s->addr);
+    for(auto it=range.first;it!=range.second;++it) {
+        Surface* o=it->second.get();
+        if(o==s||!o->gpuWritten||!o->image||o->isDepth||o->fmt.compressed||o->fmt.convert!=Convert::NONE)continue;
+        if(s->gpuWritten&&o->writeSeq<=s->writeSeq)continue;
+        if((o->format&0x3F)!=(s->format&0x3F)||o->fmt.hostBytesPerBlock!=s->fmt.hostBytesPerBlock)continue;
+        if(o->imageType!=s->imageType||o->arrayLayers!=s->arrayLayers||o->extent.width!=s->extent.width||
+           o->extent.height!=s->extent.height||o->extent.depth!=s->extent.depth)continue;
+        if(!newest||o->writeSeq>newest->writeSeq)newest=o;
+    }
+    if(!newest)return s;
+    end_encoder();
+    transition_image(newest,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+    transition_image(s,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+    std::vector<VkImageCopy> regions;
+    for(uint32_t mip=0;mip<std::min(s->mips,newest->mips);++mip) {
+        VkImageCopy region{};region.srcSubresource={VK_IMAGE_ASPECT_COLOR_BIT,mip,0,s->arrayLayers};region.dstSubresource=region.srcSubresource;
+        region.extent={std::max(1u,s->extent.width>>mip),std::max(1u,s->extent.height>>mip),std::max(1u,s->extent.depth>>mip)};
+        regions.push_back(region);
+    }
+    vkCmdCopyImage(command_buffer(),newest->image,newest->layout,s->image,s->layout,uint32_t(regions.size()),regions.data());
+    transition_image(newest,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);transition_image(s,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    mark_gpu_written(s);
+    return s;
 }
 Surface* find_or_create_surface(const SurfaceDesc& d,bool forRendering) {
     if(!d.addr)return nullptr;
     auto range=R.surfaces.equal_range(d.addr);
     Surface* exact=nullptr;Surface* rendered=nullptr;
     auto score=[&](Surface* s){return std::make_tuple(s->width==d.width&&s->height==d.height,s->slices==d.slices,s->writeSeq);};
-    auto consider=[&](Surface* s){if(!rendered||score(s)>score(rendered))rendered=s;};
+    // a rendered surface can stand in for a sampled view only with the same image type
+    // (sampled_texture_view cannot view a 2D image as a volume or the other way round)
+    auto dimType=[](uint32_t dim){auto e=static_cast<Latte::E_DIM>(dim);
+        return e==Latte::E_DIM::DIM_1D||e==Latte::E_DIM::DIM_1D_ARRAY?VK_IMAGE_TYPE_1D:e==Latte::E_DIM::DIM_3D?VK_IMAGE_TYPE_3D:VK_IMAGE_TYPE_2D;};
+    auto consider=[&](Surface* s){
+        if(s->imageType!=dimType(d.dim))return;
+        if(!rendered||score(s)>score(rendered))rendered=s;};
     for(auto it=range.first;it!=range.second;++it) {
         auto* s=it->second.get();
         if(!forRendering&&s->isDepth&&!d.isDepth&&s->gpuWritten&&s->width==d.width&&s->height==d.height)consider(s);
         if(s->isDepth!=d.isDepth)continue;
-        if(s->width==d.width&&s->height==d.height&&s->format==d.format&&s->slices==d.slices&&
+        // a volume and a 2D array of the same size are different images (a volume's slices are its depth)
+        bool sameVolume=(s->imageType==VK_IMAGE_TYPE_3D)==(dimType(d.dim)==VK_IMAGE_TYPE_3D);
+        if(s->width==d.width&&s->height==d.height&&s->format==d.format&&s->slices==d.slices&&sameVolume&&
            (forRendering||s->mips>=d.mips||s->gpuWritten)) {
-            if(forRendering)return rescale(s);
+            if(forRendering)return adopt_newer_alias(rescale(s));
             if(!exact||s->writeSeq>exact->writeSeq)exact=s;
         } else if(!forRendering&&s->gpuWritten&&(s->format&0x3f)==(d.format&0x3f))consider(s);
     }
-    if(exact&&(exact->gpuWritten||!rendered||exact->writeSeq>rendered->writeSeq))return exact;
+    if(exact&&(exact->gpuWritten||!rendered||exact->writeSeq>rendered->writeSeq))return exact->gpuWritten?adopt_newer_alias(exact):exact;
     if(rendered)return rendered;if(exact)return exact;
     auto s=std::make_unique<Surface>();
     s->addr=d.addr;s->mipAddr=d.mipAddr;s->width=std::max(d.width,1u);s->height=std::max(d.height,1u);
     s->slices=std::max(d.slices,1u);s->pitch=d.pitch;s->mips=forRendering?1:std::max(d.mips,1u);
     s->format=d.format;s->dim=d.dim;s->tileMode=d.tileMode;s->swizzle=d.swizzle;s->isDepth=d.isDepth;
     s->fmt=format_info(d.format,d.isDepth);create_surface_image(s.get(),forRendering);
-    auto* raw=s.get();R.surfaces.emplace(d.addr,std::move(s));return raw;
+    auto* raw=s.get();R.surfaces.emplace(d.addr,std::move(s));
+    // format views of one guest surface (adopt_newer_alias): flag them once, so lookups stay cheap
+    if(!raw->isDepth&&!raw->fmt.compressed&&raw->fmt.convert==Convert::NONE) {
+        auto views=R.surfaces.equal_range(d.addr);
+        for(auto it=views.first;it!=views.second;++it) {
+            Surface* o=it->second.get();
+            if(o!=raw&&!o->isDepth&&!o->fmt.compressed&&o->fmt.convert==Convert::NONE&&o->format!=raw->format&&(o->format&0x3F)==(raw->format&0x3F)&&
+               o->fmt.hostBytesPerBlock==raw->fmt.hostBytesPerBlock)
+                o->formatViews=raw->formatViews=true;
+        }
+    }
+    if(!raw->isDepth&&static_cast<Latte::E_HWTILEMODE>(raw->tileMode)==Latte::E_HWTILEMODE::TM_LINEAR_ALIGNED)R.linearTargets.push_back(raw);
+    return forRendering?adopt_newer_alias(raw):raw;
 }
 static uint32_t mip_base(Surface* s,uint32_t level) {
     if(!level)return s->addr;
@@ -718,8 +792,23 @@ void clear_color(const uint32_t*,uint32_t cb,const float rgba[4]) {
         else if(s->fmt.kind==FormatInfo::SINT)value.int32[i]=int32_t(std::clamp(integerValue,-2147483648.0,2147483647.0));
         else value.float32[i]=rgba[i];
     }
-    end_encoder();transition_image(s,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
-    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,0,1,first,num};
+    end_encoder();
+    if(s->imageType==VK_IMAGE_TYPE_3D&&(first||num<s->extent.depth)) {
+        // part of a volume: a transfer clear covers all of its depth, so clear each slice as an attachment
+        transition_image(s,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        for(uint32_t z=first;z<first+num;++z) {
+            VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            a.imageView=layer_view(s,z);a.imageLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            a.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;a.clearValue.color=value;
+            VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+            ri.renderArea.extent={s->extent.width,s->extent.height};ri.layerCount=1;ri.colorAttachmentCount=1;ri.pColorAttachments=&a;
+            vkCmdBeginRendering(command_buffer(),&ri);vkCmdEndRendering(command_buffer());
+        }
+        mark_gpu_written(s);return;
+    }
+    transition_image(s,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+    // a volume has one layer; its depth is in the extent
+    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,0,1,s->imageType==VK_IMAGE_TYPE_3D?0:first,s->imageType==VK_IMAGE_TYPE_3D?1:num};
     vkCmdClearColorImage(command_buffer(),s->image,s->layout,&value,1,&range);mark_gpu_written(s);
 }
 void clear_depth_stencil(const uint32_t*,uint32_t db,float depth,uint32_t stencil,uint32_t flags) {
@@ -730,6 +819,77 @@ void clear_depth_stencil(const uint32_t*,uint32_t db,float depth,uint32_t stenci
     VkClearDepthStencilValue value{depth,stencil};VkImageSubresourceRange range{aspects,0,1,first,num};
     vkCmdClearDepthStencilImage(command_buffer(),s->image,s->layout,&value,1,&range);mark_gpu_written(s);
 }
+// ---------------------------------------------------------------- write-back to guest memory
+// Render results stay on the GPU, except where the game reads them with the CPU: render targets and
+// GX2CopySurface destinations with a linear tile mode (as Cemu reads back linear surfaces). The Picto
+// Box renders its picture into a linear-aligned target and JPEG-encodes it from guest memory (issue
+// #53). Texels are written at the guest size; only formats whose host texels are the guest's bytes.
+static bool linear_tile_mode(Latte::E_HWTILEMODE tm) {
+    return tm==Latte::E_HWTILEMODE::TM_LINEAR_GENERAL||tm==Latte::E_HWTILEMODE::TM_LINEAR_ALIGNED;
+}
+static bool can_write_back(const Surface* img) {
+    const FormatInfo& f=img->fmt;
+    bool ok=!f.compressed&&!f.depth&&f.convert==Convert::NONE&&f.hostBytesPerBlock==f.bytesPerBlock&&img->imageType==VK_IMAGE_TYPE_2D;
+    if(!ok) {
+        static bool logged=false;
+        if(!logged)LOG("[gfx] Vulkan: linear surface %08X (format %X) is not written back to guest memory",img->addr,img->format);
+        logged=true;
+    }
+    return ok;
+}
+// the texels of one layer of img at the guest size w x h, read from the GPU (waits for it)
+static std::vector<uint8_t> read_guest_texels(Surface* img,uint32_t layer,uint32_t w,uint32_t h) {
+    const uint32_t bytes=img->fmt.bytesPerBlock;
+    Surface temp;Surface* src=img;
+    if(img->extent.width!=img->width||img->extent.height!=img->height) {
+        // a render target at the internal resolution: filter it down to the guest size first
+        temp.width=img->width;temp.height=img->height;temp.slices=std::max(img->slices,1u);temp.dim=img->dim;temp.format=img->format;temp.fmt=img->fmt;
+        create_surface_image(&temp,false);
+        src=&temp;
+    }
+    Buffer b=create_readback_buffer(VkDeviceSize(w)*h*bytes);
+    try {
+        if(src==&temp)resample(img,&temp,temp.arrayLayers,1,1,0,0);
+        transition_image(src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        VkBufferImageCopy region{};region.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,layer,1};region.imageExtent={w,h,1};
+        auto cmd=command_buffer();vkCmdCopyImageToBuffer(cmd,src->image,src->layout,b.buffer,1,&region);
+        VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.buffer=b.buffer;barrier.size=VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
+        transition_image(src,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        flush();  // waits for the GPU
+        const auto* raw=static_cast<const uint8_t*>(b.mapped);
+        std::vector<uint8_t> texels(raw,raw+size_t(w)*h*bytes);
+        defer_buffer(b);if(src==&temp)destroy_surface_image(&temp);
+        return texels;
+    } catch(...) { defer_buffer(b);if(src==&temp)destroy_surface_image(&temp);throw; }
+}
+// GX2CopySurface done on the GPU into a linear destination: the game reads it once the call returns
+static void write_back_linear_copy(Surface* img,uint32_t layer,GX2Surface* d,uint32_t dbase,uint32_t dstMip,uint32_t dstSlice,uint32_t w,uint32_t h) {
+    LatteAddrLib::AddrSurfaceInfo_OUT di{};
+    LatteAddrLib::GX2CalculateSurfaceInfo(d->format,d->width,d->height,d->depth,d->dim,d->tileMode,d->aa,dstMip,&di);
+    auto dtm=static_cast<Latte::E_HWTILEMODE>(di.hwTileMode);
+    if(!linear_tile_mode(dtm)||dstSlice>=di.depth||!can_write_back(img))return;
+    const uint32_t bytes=img->fmt.bytesPerBlock;
+    auto texels=read_guest_texels(img,layer,w,h);
+    for(uint32_t y=0;y<h;++y)for(uint32_t x=0;x<w;++x)
+        memcpy(mem::ptr(dbase+element_offset(di,dtm,x,y,dstSlice,bytes*8,d->swizzle,nullptr,false)),texels.data()+(size_t(y)*w+x)*bytes,bytes);
+    img->writtenBackSeq=img->writeSeq;
+}
+// GX2DrawDone: linear render targets drawn since their last write-back
+void write_back_linear_targets() {
+    // linear aligned only: a tile mode of 0 can also be GX2's "default" (a tiled copy destination)
+    for(Surface* s:R.linearTargets) {
+        if(!s->gpuWritten||s->writtenBackSeq==s->writeSeq||!s->image)continue;
+        s->writtenBackSeq=s->writeSeq;
+        if(s->arrayLayers!=1||!can_write_back(s))continue;
+        const uint32_t addr=s->addr;
+        const uint32_t bytes=s->fmt.bytesPerBlock,pitch=std::max(s->pitch,s->width);
+        auto texels=read_guest_texels(s,0,s->width,s->height);
+        for(uint32_t y=0;y<s->height;++y)
+            memcpy(mem::ptr(addr+y*pitch*bytes),texels.data()+size_t(y)*s->width*bytes,size_t(s->width)*bytes);
+    }
+}
 void copy_surface_impl(uint32_t srcAddr,uint32_t srcMip,uint32_t srcSlice,uint32_t dstAddr,uint32_t dstMip,uint32_t dstSlice) {
     auto* s=reinterpret_cast<GX2Surface*>(mem::ptr(srcAddr));auto* d=reinterpret_cast<GX2Surface*>(mem::ptr(dstAddr));
     if(srcMip>=uint32_t(s->numLevels)||dstMip>=uint32_t(d->numLevels))throw std::runtime_error("GX2CopySurface mip is out of range");
@@ -738,12 +898,17 @@ void copy_surface_impl(uint32_t srcAddr,uint32_t srcMip,uint32_t srcSlice,uint32
     uint32_t dw=std::max<uint32_t>(uint32_t(d->width)>>dstMip,1),dh=std::max<uint32_t>(uint32_t(d->height)>>dstMip,1);
     uint32_t cw=std::min(w,dw),ch=std::min(h,dh);
     Surface* gpuSrc=nullptr;uint32_t gpuLevel=0;
+    // the most recent GPU image of the source; of its format views, the one in the source's format
+    // (a newer view in another format is copied into it first, adopt_newer_alias)
+    const uint32_t srcFormat=uint32_t(s->format.value());
+    auto better=[&](Surface* image){return !gpuSrc||std::make_pair(image->format==srcFormat,image->writeSeq)>std::make_pair(gpuSrc->format==srcFormat,gpuSrc->writeSeq);};
     for(auto& [addr,image]:R.surfaces) {
         if(!image->gpuWritten)continue;
-        if(addr==sbase&&image->width==w&&image->height==h) {if(!gpuSrc||image->writeSeq>gpuSrc->writeSeq){gpuSrc=image.get();gpuLevel=0;}}
+        if(addr==sbase&&image->width==w&&image->height==h) {if(better(image.get())){gpuSrc=image.get();gpuLevel=0;}}
         else if(addr==uint32_t(s->imagePtr)&&image->mips>srcMip&&std::max(image->width>>srcMip,1u)==w&&std::max(image->height>>srcMip,1u)==h)
-            if(!gpuSrc||image->writeSeq>gpuSrc->writeSeq){gpuSrc=image.get();gpuLevel=srcMip;}
+            if(better(image.get())){gpuSrc=image.get();gpuLevel=srcMip;}
     }
+    if(gpuSrc&&gpuLevel==0)gpuSrc=adopt_newer_alias(gpuSrc);
     if(gpuSrc) {
         if(gpuSrc->imageType==VK_IMAGE_TYPE_3D)throw std::runtime_error("Vulkan GPU GX2CopySurface volume slices are unsupported");
         SurfaceDesc dd;dd.addr=dbase;dd.width=dw;dd.height=dh;dd.pitch=d->pitch;dd.format=uint32_t(d->format.value());
@@ -776,10 +941,15 @@ void copy_surface_impl(uint32_t srcAddr,uint32_t srcMip,uint32_t srcSlice,uint32
             }
         }
         transition_image(gpuSrc,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);if(!self)transition_image(dst,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        mark_gpu_written(dst);return;
+        mark_gpu_written(dst);
+        write_back_linear_copy(dst,dstSlice,d,dbase,dstMip,dstSlice,cw,ch);
+        return;
     }
-    auto sf=format_info(uint32_t(s->format.value()),bool(uint32_t(s->format.value())&0x800));
-    auto df=format_info(uint32_t(d->format.value()),bool(uint32_t(d->format.value())&0x800));
+    // Depth comes from the surface's usage (GX2_SURFACE_USE_DEPTH_BUFFER). Format bit 0x800 is GX2's float bit:
+    // float colour surfaces have it too and were refused as unsupported (upstream 2c1f16ea).
+    constexpr uint32_t kUseDepthBuffer=1u<<2;
+    auto sf=format_info(uint32_t(s->format.value()),(uint32_t(s->resFlag)&kUseDepthBuffer)!=0);
+    auto df=format_info(uint32_t(d->format.value()),(uint32_t(d->resFlag)&kUseDepthBuffer)!=0);
     if(sf.pixel==VK_FORMAT_UNDEFINED||df.pixel==VK_FORMAT_UNDEFINED||sf.bytesPerBlock!=df.bytesPerBlock||sf.compressed!=df.compressed)
         throw std::runtime_error("Unsupported CPU GX2CopySurface format layout");
     LatteAddrLib::AddrSurfaceInfo_OUT si{},di{};

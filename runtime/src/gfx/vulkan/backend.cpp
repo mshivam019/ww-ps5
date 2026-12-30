@@ -320,6 +320,10 @@ Buffer create_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
              "map buffer");
   return b;
 }
+Buffer create_readback_buffer(VkDeviceSize size) {
+  return create_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+}
 UploadSlice allocate_upload(VkDeviceSize size, VkDeviceSize alignment) {
   size = std::max<VkDeviceSize>(size,16);
   alignment = std::max<VkDeviceSize>(alignment,4);
@@ -1842,6 +1846,7 @@ static void init_device(std::vector<const char *> extensions,
   if (R.portabilitySubset) {
     R.imageViewSwizzle = portability.imageViewFormatSwizzle;
     R.imageViewReinterpretation = portability.imageViewFormatReinterpretation;
+    R.imageView2DOn3DImage = portability.imageView2DOn3DImage;
     R.samplerMipLodBias = portability.samplerMipLodBias;
     R.separateStencilMaskRef = portability.separateStencilMaskRef;
     R.constantAlphaColorBlendFactors =

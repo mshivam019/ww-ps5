@@ -30,8 +30,9 @@ GameCube `.gcm`, `.iso` and `.rvz` dumps are for the original Wind Waker and
 cannot be used by this Wii U HD port. Supplying only `cking.rpx` is insufficient.
 
 A missing or incompatible module opens a setup screen. Press Cross to exit.
-Use the converter supplied with the app version: incompatible module interfaces
-are rejected before starting the game. Preserve `game/` when replacing app files.
+Incompatible module interfaces are rejected before starting the game. A `game/`
+folder prepared for v0.1.2 or v0.1.3 also works with v0.1.4. Preserve `game/`
+when replacing app files.
 
 ## Developer build
 

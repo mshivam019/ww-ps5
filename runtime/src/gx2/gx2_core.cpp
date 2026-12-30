@@ -398,12 +398,14 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
     case OP_EXPAND_COLOR: case OP_EXPAND_DEPTH: break;  // MSAA/HiZ decompression: nothing to do on the host
     case OP_FLUSH: render::guest_flush(); break;  // Vulkan: asynchronous submission
     case OP_DRAW_DONE:
-        // The Vulkan renderer never writes GPU results back to guest memory (guest data is copied
+        // The Vulkan renderer writes GPU results back only for linear surfaces (guest data is copied
         // into fenced upload slices when work is recorded), so GX2DrawDone needs this op executed
         // (render_sync in the HLE), not an idle GPU. WWHD_VK_LAZY_DRAW_DONE=1 (the default in the
         // Android port) queues the work instead of waiting for the whole device every frame.
         if (lazy_draw_done()) render::guest_flush();
         else render::wait_idle();
+        // except what the CPU reads back: linear render targets (the Picto Box picture)
+        render::write_back();
         break;
     case OP_SWAP:
         if (n) render::set_frame_aspect(gx2::bitsf(p[0]));  // aspect ratio from the next frame on (aspect.cpp)

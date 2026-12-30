@@ -13,9 +13,9 @@ Preserve the owner's repository visibility. Game dumps, keys and generated
 5. Package matching setup and source archives:
 
 ```sh
-python3 ps5/tools/package-release.py --version v0.1.2 --runtime /path/to/runtime-bundle --host-tools /path/to/host-tools
-python3 ps5/tools/package-release.py --version v0.1.2
-python3 ps5/tools/validate.py --archive dist/Wind-Waker-HD-PS5-v0.1.2-setup.zip
+python3 ps5/tools/package-release.py --version v0.1.4 --runtime /path/to/runtime-bundle --host-tools /path/to/host-tools
+python3 ps5/tools/package-release.py --version v0.1.4
+python3 ps5/tools/validate.py --archive dist/Wind-Waker-HD-PS5-v0.1.4-setup.zip
 ```
 
 The setup bundle includes the verified compiler headers and host tools from the
