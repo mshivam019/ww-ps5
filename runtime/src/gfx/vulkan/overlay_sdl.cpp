@@ -44,6 +44,8 @@ void load_locked() {
     std::ifstream in(p);
     std::string line;
     while (std::getline(in, line)) {
+        // getline removes LF but leaves the CR from Windows line endings on POSIX hosts.
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
         size_t eq = line.find('=');
         if (eq != std::string::npos) g_values[line.substr(0, eq)] = line.substr(eq + 1);
